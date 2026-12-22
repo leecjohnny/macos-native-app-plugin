@@ -371,7 +371,7 @@ for (const dateType of ["REAL", "TIMESTAMP"])
           ctx.helperRunner = original;
         }
         const listed = await client.listTools();
-        expect(listed.tools).toHaveLength(9);
+        expect(listed.tools).toHaveLength(12);
         expect(
           listed.tools.find((t) => t.name === "photos_export_media")
             ?.inputSchema.required,

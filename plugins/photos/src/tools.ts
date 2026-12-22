@@ -3,6 +3,7 @@ import { dispatch } from "@macos-native-app/core/protocol/dispatch";
 import {
   defineTool,
   readOnly,
+  mutating,
   exportTransfer,
 } from "@macos-native-app/core/protocol/tool";
 import {
@@ -25,22 +26,58 @@ import { mkdtemp, readdir, rm } from "node:fs/promises";
 import { openStore, quote } from "./store.ts";
 import { compile, parse, searchRunner, type Runner } from "./query.ts";
 import { helper, exportMedia, type HelperRunner } from "./export.ts";
+import { lookupMedia } from "./identity.ts";
+import {
+  organizeMedia,
+  runOsaScript,
+  setMediaMetadata,
+  type MetadataBatchItem,
+  type OrganizeBatchSpec,
+  type OsaRunner,
+} from "./mutate.ts";
 import { render } from "./render.ts";
 export const defaultRoot = (
   env: Record<string, string | undefined> = process.env,
 ) =>
   env.MACOS_PHOTOS_ROOT ||
   join(homedir(), "Pictures", "Photos Library.photoslibrary");
+type OpenedStore = Awaited<ReturnType<typeof openStore>>;
 export async function createContext(
   root: string,
   runner: Runner = searchRunner,
   helperRunner: HelperRunner = helper,
+  osaRunner: OsaRunner = runOsaScript,
 ) {
+  let loaded: OpenedStore | null = null;
+  let pending: Promise<OpenedStore> | null = null;
+  const ensureStore = async () => {
+    if (loaded) return loaded;
+    if (!pending) {
+      pending = openStore(root).then((s) => {
+        loaded = s;
+        return s;
+      });
+    }
+    return pending;
+  };
   return {
     root,
     runner,
     helperRunner,
-    store: await openStore(root),
+    osaRunner,
+    store: {
+      get current() {
+        if (!loaded) throw Error("Photos DuckDB store not initialized");
+        return loaded.current;
+      },
+      async refresh() {
+        const s = await ensureStore();
+        await s.refresh();
+      },
+      close() {
+        loaded?.close();
+      },
+    },
     exports: new Set<Promise<unknown>>(),
     queue: Promise.resolve() as Promise<unknown>,
   };
@@ -80,6 +117,19 @@ const outputs: Record<string, Schema> = {
     rows: arr(arr(anyValue())),
     omitted_rows: int(),
   }),
+  lookup_media: obj({ assets: rowList }),
+  organize_media: obj({
+    ok: bool(),
+    imported: rowList,
+    adopted: rowList,
+    renamed: rowList,
+    error: nullable(str()),
+  }),
+  set_media: obj({
+    ok: bool(),
+    updated: int(),
+    skipped: int(),
+  }),
 };
 function tool<S extends Schema>(
   name: string,
@@ -88,6 +138,12 @@ function tool<S extends Schema>(
   input: S,
   run: (input: Static<S>, ctx: Context) => Promise<Data>,
 ) {
+  const annotations =
+    name === "export_media"
+      ? exportTransfer(description)
+      : name === "organize_media" || name === "set_media"
+        ? mutating(description)
+        : readOnly(description);
   return {
     name,
     title: description,
@@ -97,10 +153,7 @@ function tool<S extends Schema>(
     validator: defineTool(input, outputs[name]!),
     input,
     run,
-    annotations:
-      name === "export_media"
-        ? exportTransfer(description)
-        : readOnly(description),
+    annotations,
   };
 }
 const query = opt(str({ default: "" })),
@@ -298,7 +351,51 @@ export const TOOLS = [
     obj({ sql: str(), max_rows: opt(int({ minimum: 1, maximum: 1000 })) }),
     async (i, c) => c.store.current.sql(i.sql, i.max_rows ?? 100),
   ),
+  tool(
+    "lookup_media",
+    "Batch lookup active assets by filename, size, or ID without full snapshot",
+    null,
+    obj({
+      filenames: opt(arr(str())),
+      sizes: opt(arr(int({ minimum: 1 }))),
+      ids: opt(arr(str())),
+      videos_only: opt(bool()),
+    }),
+    async (i, c) =>
+      lookupMedia(c.root, {
+        filenames: i.filenames,
+        sizes: i.sizes,
+        ids: i.ids,
+        videos_only: i.videos_only,
+      }),
+  ),
+  tool(
+    "organize_media",
+    "Batch import videos, adopt existing assets into nested folder/albums, and rename albums via PhotoKit",
+    "spec_json",
+    obj({ spec_json: str({ minLength: 2 }) }),
+    async (i, c) => {
+      const parsed = JSON.parse(i.spec_json) as OrganizeBatchSpec;
+      return organizeMedia(parsed, c.helperRunner);
+    },
+  ),
+  tool(
+    "set_media",
+    "Batch update asset titles, descriptions, and keywords via AppleScript",
+    "items_json",
+    obj({ items_json: str({ minLength: 2 }) }),
+    async (i, c) => {
+      const parsed = JSON.parse(i.items_json) as MetadataBatchItem[];
+      return setMediaMetadata(parsed, c.osaRunner);
+    },
+  ),
 ];
+const LIGHTWEIGHT_TOOLS = new Set([
+  "export_media",
+  "lookup_media",
+  "organize_media",
+  "set_media",
+]);
 export type Tool = (typeof TOOLS)[number];
 export const find = (name: string) =>
   TOOLS.find((t) => t.name === name.replaceAll("-", "_"));
@@ -309,7 +406,7 @@ export async function callTool(name: string, args: unknown, c: Context) {
       if (!t) throw Error("Unknown tool " + name);
       const parsed = t.validator.parse(args);
       if (!parsed.ok) throw Error(JSON.stringify(parsed.errors));
-      if (t.name !== "export_media") await c.store.refresh();
+      if (!LIGHTWEIGHT_TOOLS.has(t.name)) await c.store.refresh();
       const structured = await t.run(parsed.value as never, c);
       const errors = t.validator.errors(structured);
       if (errors.length)
