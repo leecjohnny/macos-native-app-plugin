@@ -270,6 +270,7 @@ struct OrganizeSpec: Decodable {
   }
   let rootFolder: String
   let tripFolder: String
+  let fromTripFolder: String?
   let albumRenames: [RenameOp]
   let imports: [ImportOp]
   let adoptions: [AdoptOp]
@@ -359,34 +360,48 @@ func organize() async throws {
   }
   let rootFolder = try await ensureFolder(named: spec.rootFolder, inside: nil)
   let tripFolder = try await ensureFolder(named: spec.tripFolder, inside: rootFolder)
+  let sourceFolderName = spec.fromTripFolder ?? spec.tripFolder
+  let sourceFolder =
+    sourceFolderName == spec.tripFolder
+    ? tripFolder
+    : findFolder(named: sourceFolderName, inside: rootFolder)
   var renamedOut = [[String: Any]]()
   if !spec.albumRenames.isEmpty {
-    var renamePairs = [(PHAssetCollection, String, String)]()
-    let subCollections = PHCollection.fetchCollections(in: rootFolder, options: nil)
-    var searchFolders = [tripFolder]
-    subCollections.enumerateObjects { col, _, _ in
-      if let list = col as? PHCollectionList, list.localIdentifier != tripFolder.localIdentifier {
-        searchFolders.append(list)
-      }
-    }
+    var renamePairs = [(PHAssetCollection, String, String, Bool)]()
+    var missingRenames = [String]()
     for op in spec.albumRenames {
       if op.from == op.to { continue }
-      for folder in searchFolders {
-        if let album = findAlbum(named: op.from, inside: folder) {
-          renamePairs.append((album, op.from, op.to))
-          break
-        }
+      if let album = findAlbum(named: op.from, inside: tripFolder) {
+        renamePairs.append((album, op.from, op.to, false))
+      } else if let src = sourceFolder,
+        src.localIdentifier != tripFolder.localIdentifier,
+        let album = findAlbum(named: op.from, inside: src)
+      {
+        renamePairs.append((album, op.from, op.to, true))
+      } else {
+        missingRenames.append(op.from)
       }
+    }
+    guard missingRenames.isEmpty else {
+      throw Failure(
+        "Album rename source not found in " + sourceFolderName + ": "
+          + missingRenames.joined(separator: ", "))
     }
     if !renamePairs.isEmpty {
       try await PHPhotoLibrary.shared().performChanges {
-        for (album, _, newName) in renamePairs {
+        let destFolderReq = PHCollectionListChangeRequest(for: tripFolder)
+        let srcFolderReq = sourceFolder.flatMap { PHCollectionListChangeRequest(for: $0) }
+        for (album, _, newName, shouldMove) in renamePairs {
           if let req = PHAssetCollectionChangeRequest(for: album) {
             req.title = newName
           }
+          if shouldMove {
+            destFolderReq?.addChildCollections([album] as NSArray)
+            srcFolderReq?.removeChildCollections([album] as NSArray)
+          }
         }
       }
-      for (_, fromName, toName) in renamePairs {
+      for (_, fromName, toName, _) in renamePairs {
         renamedOut.append(["from": fromName, "to": toName])
       }
     }
@@ -407,6 +422,10 @@ func organize() async throws {
       let fetched = PHAsset.fetchAssets(withLocalIdentifiers: adoptIds, options: nil)
       fetched.enumerateObjects { asset, _, _ in
         adoptAssetMap[asset.localIdentifier] = asset
+      }
+      let missingIds = adoptIds.filter { adoptAssetMap[$0] == nil }.sorted()
+      guard missingIds.isEmpty else {
+        throw Failure("Photos assets not found for adoption: " + missingIds.joined(separator: ", "))
       }
     }
     var pendingImported = [(String, String, String)]()

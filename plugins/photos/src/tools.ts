@@ -29,24 +29,28 @@ import { helper, exportMedia, type HelperRunner } from "./export.ts";
 import { lookupMedia } from "./identity.ts";
 import {
   organizeMedia,
-  runOsaScript,
+  osascriptRunner,
+  parseMetadataBatchItemsJson,
+  parseOrganizeBatchSpecJson,
   setMediaMetadata,
-  type MetadataBatchItem,
-  type OrganizeBatchSpec,
   type OsaRunner,
 } from "./mutate.ts";
 import { render } from "./render.ts";
+import { resolve } from "node:path";
+const SYSTEM_PHOTOS_ROOT = join(
+  homedir(),
+  "Pictures",
+  "Photos Library.photoslibrary",
+);
 export const defaultRoot = (
   env: Record<string, string | undefined> = process.env,
-) =>
-  env.MACOS_PHOTOS_ROOT ||
-  join(homedir(), "Pictures", "Photos Library.photoslibrary");
+) => env.MACOS_PHOTOS_ROOT || SYSTEM_PHOTOS_ROOT;
 type OpenedStore = Awaited<ReturnType<typeof openStore>>;
 export async function createContext(
   root: string,
   runner: Runner = searchRunner,
   helperRunner: HelperRunner = helper,
-  osaRunner: OsaRunner = runOsaScript,
+  osaRunner: OsaRunner = osascriptRunner,
 ) {
   let loaded: OpenedStore | null = null;
   let pending: Promise<OpenedStore> | null = null;
@@ -375,8 +379,16 @@ export const TOOLS = [
     "spec_json",
     obj({ spec_json: str({ minLength: 2 }) }),
     async (i, c) => {
-      const parsed = JSON.parse(i.spec_json) as OrganizeBatchSpec;
-      return organizeMedia(parsed, c.helperRunner);
+      if (
+        c.helperRunner === helper &&
+        resolve(c.root) !== resolve(SYSTEM_PHOTOS_ROOT)
+      ) {
+        throw Error(
+          `organize_media targets the active system Photos library (${SYSTEM_PHOTOS_ROOT}), not MACOS_PHOTOS_ROOT=${c.root}`,
+        );
+      }
+      const spec = parseOrganizeBatchSpecJson(i.spec_json);
+      return organizeMedia(spec, c.helperRunner);
     },
   ),
   tool(
@@ -385,8 +397,16 @@ export const TOOLS = [
     "items_json",
     obj({ items_json: str({ minLength: 2 }) }),
     async (i, c) => {
-      const parsed = JSON.parse(i.items_json) as MetadataBatchItem[];
-      return setMediaMetadata(parsed, c.osaRunner);
+      if (
+        c.osaRunner === osascriptRunner &&
+        resolve(c.root) !== resolve(SYSTEM_PHOTOS_ROOT)
+      ) {
+        throw Error(
+          `set_media targets the active Photos.app library (${SYSTEM_PHOTOS_ROOT}), not MACOS_PHOTOS_ROOT=${c.root}`,
+        );
+      }
+      const items = parseMetadataBatchItemsJson(i.items_json);
+      return setMediaMetadata(items, c.osaRunner);
     },
   ),
 ];

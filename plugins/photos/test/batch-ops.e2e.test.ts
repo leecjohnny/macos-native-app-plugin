@@ -184,6 +184,36 @@ describe("photos batch tools", () => {
       expect(metaRes.isError).toBe(false);
       expect(metaRes.structured?.updated).toBe(2);
       expect(Array.isArray(capturedOsaItems[0])).toBe(true);
+
+      const badMeta = await callTool("set_media", { items_json: "{}" }, ctx);
+      expect(badMeta.isError).toBe(true);
+      const badOrg = await callTool("organize_media", { spec_json: "{}" }, ctx);
+      expect(badOrg.isError).toBe(true);
+    } finally {
+      ctx.store.close();
+    }
+  });
+
+  test("organize_media and set_media reject non-default MACOS_PHOTOS_ROOT with live runners", async () => {
+    const root = createFixtureLibrary();
+    const ctx = await createContext(root);
+    try {
+      const orgRes = await callTool(
+        "organize_media",
+        {
+          spec_json: JSON.stringify({
+            root_folder: "Shoots",
+            trip_folder: "2026-12 Taipei",
+          }),
+        },
+        ctx,
+      );
+      expect(orgRes.isError).toBe(true);
+      expect(orgRes.text).toContain("active system Photos library");
+
+      const metaRes = await callTool("set_media", { items_json: "[]" }, ctx);
+      expect(metaRes.isError).toBe(true);
+      expect(metaRes.text).toContain("active Photos.app library");
     } finally {
       ctx.store.close();
     }
