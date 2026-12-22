@@ -44,6 +44,14 @@ export const organizeBatchSpecSchema = obj({
       }),
     ),
   ),
+  removals: opt(
+    arr(
+      obj({
+        id: str({ minLength: 1 }),
+        album: str({ minLength: 1 }),
+      }),
+    ),
+  ),
 });
 export type OrganizeBatchSpec = Static<typeof organizeBatchSpecSchema>;
 
@@ -137,6 +145,7 @@ export async function organizeMedia(
         albumRenames: spec.album_renames ?? [],
         imports: spec.imports ?? [],
         adoptions: spec.adoptions ?? [],
+        removals: spec.removals ?? [],
       }),
       "utf8",
     );

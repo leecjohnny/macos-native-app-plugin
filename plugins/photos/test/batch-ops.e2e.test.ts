@@ -159,12 +159,18 @@ describe("photos batch tools", () => {
             adoptions: [
               { id: "A111-MANAGED/L0/001", album: "2026-12-22 · Stop 01" },
             ],
+            removals: [
+              { id: "A111-MANAGED/L0/001", album: "2026-12-22 · Old Stop" },
+            ],
           }),
         },
         ctx,
       );
       expect(orgRes.isError).toBe(false);
       expect(capturedHelperSpecs[0]?.rootFolder).toBe("Shoots");
+      expect(capturedHelperSpecs[0]?.removals).toEqual([
+        { id: "A111-MANAGED/L0/001", album: "2026-12-22 · Old Stop" },
+      ]);
       const imported = orgRes.structured?.imported;
       expect(Array.isArray(imported) ? imported.length : 0).toBe(1);
 

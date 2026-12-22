@@ -268,12 +268,17 @@ struct OrganizeSpec: Decodable {
     let id: String
     let album: String
   }
+  struct RemovalOp: Decodable {
+    let id: String
+    let album: String
+  }
   let rootFolder: String
   let tripFolder: String
   let fromTripFolder: String?
   let albumRenames: [RenameOp]
   let imports: [ImportOp]
   let adoptions: [AdoptOp]
+  let removals: [RemovalOp]?
 }
 func findFolder(named title: String, inside parent: PHCollectionList?) -> PHCollectionList? {
   let fetched =
@@ -361,21 +366,24 @@ func organize() async throws {
   let rootFolder = try await ensureFolder(named: spec.rootFolder, inside: nil)
   let tripFolder = try await ensureFolder(named: spec.tripFolder, inside: rootFolder)
   let sourceFolderName = spec.fromTripFolder ?? spec.tripFolder
-  let sourceFolder =
-    sourceFolderName == spec.tripFolder
-    ? tripFolder
-    : findFolder(named: sourceFolderName, inside: rootFolder)
+  let crossFolder = sourceFolderName != spec.tripFolder
   var renamedOut = [[String: Any]]()
   if !spec.albumRenames.isEmpty {
+    let sourceFolder: PHCollectionList
+    if crossFolder {
+      guard let found = findFolder(named: sourceFolderName, inside: rootFolder) else {
+        throw Failure("Source trip folder not found: " + sourceFolderName)
+      }
+      sourceFolder = found
+    } else {
+      sourceFolder = tripFolder
+    }
     var renamePairs = [(PHAssetCollection, String, String, Bool)]()
     var missingRenames = [String]()
-    let crossFolder = sourceFolder != nil && sourceFolder?.localIdentifier != tripFolder.localIdentifier
     for op in spec.albumRenames {
       if op.from == op.to && !crossFolder { continue }
-      if crossFolder, let src = sourceFolder, let album = findAlbum(named: op.from, inside: src) {
-        renamePairs.append((album, op.from, op.to, true))
-      } else if !crossFolder, let album = findAlbum(named: op.from, inside: tripFolder) {
-        renamePairs.append((album, op.from, op.to, false))
+      if let album = findAlbum(named: op.from, inside: sourceFolder) {
+        renamePairs.append((album, op.from, op.to, crossFolder))
       } else {
         missingRenames.append(op.from)
       }
@@ -388,7 +396,7 @@ func organize() async throws {
     if !renamePairs.isEmpty {
       try await PHPhotoLibrary.shared().performChanges {
         let destFolderReq = PHCollectionListChangeRequest(for: tripFolder)
-        let srcFolderReq = sourceFolder.flatMap { PHCollectionListChangeRequest(for: $0) }
+        let srcFolderReq = crossFolder ? PHCollectionListChangeRequest(for: sourceFolder) : nil
         for (album, fromName, newName, shouldMove) in renamePairs {
           if fromName != newName, let req = PHAssetCollectionChangeRequest(for: album) {
             req.title = newName
@@ -404,6 +412,7 @@ func organize() async throws {
       }
     }
   }
+  let removals = spec.removals ?? []
   var neededAlbums = Set<String>()
   for op in spec.imports { neededAlbums.insert(op.album) }
   for op in spec.adoptions { neededAlbums.insert(op.album) }
@@ -411,25 +420,34 @@ func organize() async throws {
   for title in neededAlbums.sorted() {
     albumMap[title] = try await ensureAlbum(named: title, inside: tripFolder)
   }
+  for op in removals {
+    if albumMap[op.album] == nil, let existing = findAlbum(named: op.album, inside: tripFolder) {
+      albumMap[op.album] = existing
+    }
+  }
   var importedOut = [[String: Any]]()
   var adoptedOut = [[String: Any]]()
-  if !spec.imports.isEmpty || !spec.adoptions.isEmpty {
-    var adoptAssetMap = [String: PHAsset]()
-    if !spec.adoptions.isEmpty {
-      let adoptIds = Array(Set(spec.adoptions.map { $0.id }))
-      let fetched = PHAsset.fetchAssets(withLocalIdentifiers: adoptIds, options: nil)
+  if !spec.imports.isEmpty || !spec.adoptions.isEmpty || !removals.isEmpty {
+    var assetMap = [String: PHAsset]()
+    let fetchIds = Array(Set(spec.adoptions.map { $0.id } + removals.map { $0.id }))
+    if !fetchIds.isEmpty {
+      let fetched = PHAsset.fetchAssets(withLocalIdentifiers: fetchIds, options: nil)
       fetched.enumerateObjects { asset, _, _ in
-        adoptAssetMap[asset.localIdentifier] = asset
+        assetMap[asset.localIdentifier] = asset
       }
-      let missingIds = adoptIds.filter { adoptAssetMap[$0] == nil }.sorted()
-      guard missingIds.isEmpty else {
-        throw Failure("Photos assets not found for adoption: " + missingIds.joined(separator: ", "))
+      let missingAdoptIds = Array(Set(spec.adoptions.map { $0.id }))
+        .filter { assetMap[$0] == nil }
+        .sorted()
+      guard missingAdoptIds.isEmpty else {
+        throw Failure(
+          "Photos assets not found for adoption: " + missingAdoptIds.joined(separator: ", "))
       }
     }
     var pendingImported = [(String, String, String)]()
     var pendingAdopted = [(String, String)]()
     try await PHPhotoLibrary.shared().performChanges {
       var additionsByAlbum = [String: [Any]]()
+      var removalsByAlbum = [String: [PHAsset]]()
       for op in spec.imports {
         let url = URL(fileURLWithPath: op.path)
         let creation = PHAssetCreationRequest.forAsset()
@@ -443,9 +461,14 @@ func organize() async throws {
         }
       }
       for op in spec.adoptions {
-        if let asset = adoptAssetMap[op.id] {
+        if let asset = assetMap[op.id] {
           pendingAdopted.append((op.id, op.album))
           additionsByAlbum[op.album, default: []].append(asset)
+        }
+      }
+      for op in removals {
+        if let asset = assetMap[op.id] {
+          removalsByAlbum[op.album, default: []].append(asset)
         }
       }
       for (albumTitle, items) in additionsByAlbum {
@@ -453,6 +476,13 @@ func organize() async throws {
           let albumReq = PHAssetCollectionChangeRequest(for: album)
         {
           albumReq.addAssets(items as NSArray)
+        }
+      }
+      for (albumTitle, items) in removalsByAlbum {
+        if let album = albumMap[albumTitle],
+          let albumReq = PHAssetCollectionChangeRequest(for: album)
+        {
+          albumReq.removeAssets(items as NSArray)
         }
       }
     }
