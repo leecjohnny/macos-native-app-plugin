@@ -7,6 +7,7 @@ import { Database } from "bun:sqlite";
 import { DuckDBInstance, type DuckDBValue } from "@duckdb/node-api";
 import { existsSync, statSync } from "node:fs";
 import { basename, join } from "node:path";
+import { resolvePhotosRelations } from "./schema.ts";
 export const quote = (s: string) => "'" + s.replaceAll("'", "''") + "'";
 
 const files = {
@@ -22,60 +23,8 @@ const normalized = new Set(
 );
 export async function build(root: string) {
   const db = new Database(join(root, files.photos), { readonly: true });
-  const entities = new Map(
-    db
-      .query<{ Z_ENT: number; Z_NAME: string }, []>(
-        "select Z_ENT,Z_NAME from Z_PRIMARYKEY",
-      )
-      .all()
-      .map((r) => [r.Z_NAME, r.Z_ENT]),
-  );
-  const tables = db
-    .query<{ name: string }, []>(
-      "select name from sqlite_master where type='table'",
-    )
-    .all()
-    .map((r) => r.name);
-  function relation(
-    suffix: string,
-    col: string,
-    owner: string,
-    member: string,
-  ) {
-    const preferred = "Z_" + entities.get(owner) + suffix;
-    const t = tables.includes(preferred)
-      ? preferred
-      : tables.find((name) =>
-          new RegExp("^Z_[0-9]+" + suffix + "$").test(name),
-        );
-    if (!t) throw Error("Missing relation " + suffix);
-    const cols = db
-      .query<{ name: string }, []>("pragma table_info(" + t + ")")
-      .all();
-    const c =
-      cols.find(
-        (column) => column.name === "Z_" + entities.get(member) + col,
-      ) ??
-      cols.find((column) =>
-        new RegExp("^Z_[0-9]+" + col + "$").test(column.name),
-      );
-    if (!c) throw Error("Missing relation column " + col);
-    return { t, c: c.name };
-  }
-  const albums = relation("ASSETS", "ALBUMS", "Album", "Album"),
-    members = relation("ASSETS", "ASSETS", "Album", "Asset"),
-    keywords = relation(
-      "KEYWORDS",
-      "KEYWORDS",
-      "AdditionalAssetAttributes",
-      "Keyword",
-    ),
-    attrs = relation(
-      "KEYWORDS",
-      "ASSETATTRIBUTES",
-      "AdditionalAssetAttributes",
-      "AdditionalAssetAttributes",
-    );
+  const { entities, albums, members, keywords, attrs } =
+    resolvePhotosRelations(db);
   const timestamp = db
     .query<{ type: string }, []>(
       "select type from pragma_table_info('ZASSET') where name='ZDATECREATED'",

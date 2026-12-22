@@ -255,6 +255,252 @@ func export() async throws {
   finished = true
   try emit(["ok": true, "files": files, "error": NSNull()])
 }
+struct OrganizeSpec: Decodable {
+  struct RenameOp: Decodable {
+    let from: String
+    let to: String
+  }
+  struct ImportOp: Decodable {
+    let path: String
+    let album: String
+  }
+  struct AdoptOp: Decodable {
+    let id: String
+    let album: String
+  }
+  struct RemovalOp: Decodable {
+    let id: String
+    let album: String
+  }
+  let rootFolder: String
+  let tripFolder: String
+  let fromTripFolder: String?
+  let albumRenames: [RenameOp]
+  let imports: [ImportOp]
+  let adoptions: [AdoptOp]
+  let removals: [RemovalOp]?
+}
+func findFolder(named title: String, inside parent: PHCollectionList?) -> PHCollectionList? {
+  let fetched =
+    parent != nil
+    ? PHCollection.fetchCollections(in: parent!, options: nil)
+    : PHCollectionList.fetchTopLevelUserCollections(with: nil)
+  var found: PHCollectionList?
+  fetched.enumerateObjects { col, _, stop in
+    if let list = col as? PHCollectionList, list.localizedTitle == title {
+      found = list
+      stop.pointee = true
+    }
+  }
+  return found
+}
+func findAlbum(named title: String, inside folder: PHCollectionList) -> PHAssetCollection? {
+  let fetched = PHCollection.fetchCollections(in: folder, options: nil)
+  var found: PHAssetCollection?
+  fetched.enumerateObjects { col, _, stop in
+    if let album = col as? PHAssetCollection, album.localizedTitle == title {
+      found = album
+      stop.pointee = true
+    }
+  }
+  return found
+}
+func ensureFolder(named title: String, inside parent: PHCollectionList?) async throws
+  -> PHCollectionList
+{
+  if let existing = findFolder(named: title, inside: parent) {
+    return existing
+  }
+  var placeholderId: String?
+  try await PHPhotoLibrary.shared().performChanges {
+    let req = PHCollectionListChangeRequest.creationRequestForCollectionList(withTitle: title)
+    placeholderId = req.placeholderForCreatedCollectionList.localIdentifier
+    if let parent, let parentReq = PHCollectionListChangeRequest(for: parent) {
+      parentReq.addChildCollections([req.placeholderForCreatedCollectionList] as NSArray)
+    }
+  }
+  if let id = placeholderId,
+    let created = PHCollectionList.fetchCollectionLists(withLocalIdentifiers: [id], options: nil)
+      .firstObject
+  {
+    return created
+  }
+  if let existing = findFolder(named: title, inside: parent) {
+    return existing
+  }
+  throw Failure("Failed to create folder " + title)
+}
+func ensureAlbum(named title: String, inside folder: PHCollectionList) async throws
+  -> PHAssetCollection
+{
+  if let existing = findAlbum(named: title, inside: folder) {
+    return existing
+  }
+  var placeholderId: String?
+  try await PHPhotoLibrary.shared().performChanges {
+    let req = PHAssetCollectionChangeRequest.creationRequestForAssetCollection(withTitle: title)
+    placeholderId = req.placeholderForCreatedAssetCollection.localIdentifier
+    if let folderReq = PHCollectionListChangeRequest(for: folder) {
+      folderReq.addChildCollections([req.placeholderForCreatedAssetCollection] as NSArray)
+    }
+  }
+  if let id = placeholderId,
+    let created = PHAssetCollection.fetchAssetCollections(withLocalIdentifiers: [id], options: nil)
+      .firstObject
+  {
+    return created
+  }
+  if let existing = findAlbum(named: title, inside: folder) {
+    return existing
+  }
+  throw Failure("Failed to create album " + title)
+}
+func organize() async throws {
+  let specPath = try option("spec")
+  let data = try Data(contentsOf: URL(fileURLWithPath: specPath))
+  let spec = try JSONDecoder().decode(OrganizeSpec.self, from: data)
+  let status = PHPhotoLibrary.authorizationStatus(for: .readWrite)
+  guard status == .authorized || status == .limited else {
+    throw Failure("Photos readWrite permission not authorized")
+  }
+  let rootFolder = try await ensureFolder(named: spec.rootFolder, inside: nil)
+  let tripFolder = try await ensureFolder(named: spec.tripFolder, inside: rootFolder)
+  let sourceFolderName = spec.fromTripFolder ?? spec.tripFolder
+  let crossFolder = sourceFolderName != spec.tripFolder
+  var renamedOut = [[String: Any]]()
+  if !spec.albumRenames.isEmpty {
+    let sourceFolder: PHCollectionList
+    if crossFolder {
+      guard let found = findFolder(named: sourceFolderName, inside: rootFolder) else {
+        throw Failure("Source trip folder not found: " + sourceFolderName)
+      }
+      sourceFolder = found
+    } else {
+      sourceFolder = tripFolder
+    }
+    var renamePairs = [(PHAssetCollection, String, String, Bool)]()
+    var missingRenames = [String]()
+    for op in spec.albumRenames {
+      if op.from == op.to && !crossFolder { continue }
+      if let album = findAlbum(named: op.from, inside: sourceFolder) {
+        renamePairs.append((album, op.from, op.to, crossFolder))
+      } else {
+        missingRenames.append(op.from)
+      }
+    }
+    guard missingRenames.isEmpty else {
+      throw Failure(
+        "Album rename source not found in " + sourceFolderName + ": "
+          + missingRenames.joined(separator: ", "))
+    }
+    if !renamePairs.isEmpty {
+      try await PHPhotoLibrary.shared().performChanges {
+        let destFolderReq = PHCollectionListChangeRequest(for: tripFolder)
+        let srcFolderReq = crossFolder ? PHCollectionListChangeRequest(for: sourceFolder) : nil
+        for (album, fromName, newName, shouldMove) in renamePairs {
+          if fromName != newName, let req = PHAssetCollectionChangeRequest(for: album) {
+            req.title = newName
+          }
+          if shouldMove {
+            destFolderReq?.addChildCollections([album] as NSArray)
+            srcFolderReq?.removeChildCollections([album] as NSArray)
+          }
+        }
+      }
+      for (_, fromName, toName, _) in renamePairs {
+        renamedOut.append(["from": fromName, "to": toName])
+      }
+    }
+  }
+  let removals = spec.removals ?? []
+  var neededAlbums = Set<String>()
+  for op in spec.imports { neededAlbums.insert(op.album) }
+  for op in spec.adoptions { neededAlbums.insert(op.album) }
+  var albumMap = [String: PHAssetCollection]()
+  for title in neededAlbums.sorted() {
+    albumMap[title] = try await ensureAlbum(named: title, inside: tripFolder)
+  }
+  for op in removals {
+    if albumMap[op.album] == nil, let existing = findAlbum(named: op.album, inside: tripFolder) {
+      albumMap[op.album] = existing
+    }
+  }
+  var importedOut = [[String: Any]]()
+  var adoptedOut = [[String: Any]]()
+  if !spec.imports.isEmpty || !spec.adoptions.isEmpty || !removals.isEmpty {
+    var assetMap = [String: PHAsset]()
+    let fetchIds = Array(Set(spec.adoptions.map { $0.id } + removals.map { $0.id }))
+    if !fetchIds.isEmpty {
+      let fetched = PHAsset.fetchAssets(withLocalIdentifiers: fetchIds, options: nil)
+      fetched.enumerateObjects { asset, _, _ in
+        assetMap[asset.localIdentifier] = asset
+      }
+      let missingAdoptIds = Array(Set(spec.adoptions.map { $0.id }))
+        .filter { assetMap[$0] == nil }
+        .sorted()
+      guard missingAdoptIds.isEmpty else {
+        throw Failure(
+          "Photos assets not found for adoption: " + missingAdoptIds.joined(separator: ", "))
+      }
+    }
+    var pendingImported = [(String, String, String)]()
+    var pendingAdopted = [(String, String)]()
+    try await PHPhotoLibrary.shared().performChanges {
+      var additionsByAlbum = [String: [Any]]()
+      var removalsByAlbum = [String: [PHAsset]]()
+      for op in spec.imports {
+        let url = URL(fileURLWithPath: op.path)
+        let creation = PHAssetCreationRequest.forAsset()
+        let resourceOpts = PHAssetResourceCreationOptions()
+        resourceOpts.shouldMoveFile = false
+        resourceOpts.originalFilename = url.lastPathComponent
+        creation.addResource(with: .video, fileURL: url, options: resourceOpts)
+        if let placeholder = creation.placeholderForCreatedAsset {
+          pendingImported.append((op.path, placeholder.localIdentifier, op.album))
+          additionsByAlbum[op.album, default: []].append(placeholder)
+        }
+      }
+      for op in spec.adoptions {
+        if let asset = assetMap[op.id] {
+          pendingAdopted.append((op.id, op.album))
+          additionsByAlbum[op.album, default: []].append(asset)
+        }
+      }
+      for op in removals {
+        if let asset = assetMap[op.id] {
+          removalsByAlbum[op.album, default: []].append(asset)
+        }
+      }
+      for (albumTitle, items) in additionsByAlbum {
+        if let album = albumMap[albumTitle],
+          let albumReq = PHAssetCollectionChangeRequest(for: album)
+        {
+          albumReq.addAssets(items as NSArray)
+        }
+      }
+      for (albumTitle, items) in removalsByAlbum {
+        if let album = albumMap[albumTitle],
+          let albumReq = PHAssetCollectionChangeRequest(for: album)
+        {
+          albumReq.removeAssets(items as NSArray)
+        }
+      }
+    }
+    for (path, id, album) in pendingImported {
+      importedOut.append(["path": path, "id": id, "album": album])
+    }
+    for (id, album) in pendingAdopted {
+      adoptedOut.append(["id": id, "album": album])
+    }
+  }
+  try emit([
+    "ok": true,
+    "imported": importedOut,
+    "adopted": adoptedOut,
+    "renamed": renamedOut,
+    "error": NSNull(),
+  ])
+}
 do {
   switch args.first {
   case "status":
@@ -268,6 +514,7 @@ do {
     ])
   case "estimate", "export": try await export()
   case "contact-sheet": try sheet()
+  case "organize": try await organize()
   default: throw Failure("Unknown command")
   }
 } catch {
