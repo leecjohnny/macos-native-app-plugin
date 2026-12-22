@@ -369,15 +369,13 @@ func organize() async throws {
   if !spec.albumRenames.isEmpty {
     var renamePairs = [(PHAssetCollection, String, String, Bool)]()
     var missingRenames = [String]()
+    let crossFolder = sourceFolder != nil && sourceFolder?.localIdentifier != tripFolder.localIdentifier
     for op in spec.albumRenames {
-      if op.from == op.to { continue }
-      if let album = findAlbum(named: op.from, inside: tripFolder) {
-        renamePairs.append((album, op.from, op.to, false))
-      } else if let src = sourceFolder,
-        src.localIdentifier != tripFolder.localIdentifier,
-        let album = findAlbum(named: op.from, inside: src)
-      {
+      if op.from == op.to && !crossFolder { continue }
+      if crossFolder, let src = sourceFolder, let album = findAlbum(named: op.from, inside: src) {
         renamePairs.append((album, op.from, op.to, true))
+      } else if !crossFolder, let album = findAlbum(named: op.from, inside: tripFolder) {
+        renamePairs.append((album, op.from, op.to, false))
       } else {
         missingRenames.append(op.from)
       }
@@ -391,8 +389,8 @@ func organize() async throws {
       try await PHPhotoLibrary.shared().performChanges {
         let destFolderReq = PHCollectionListChangeRequest(for: tripFolder)
         let srcFolderReq = sourceFolder.flatMap { PHCollectionListChangeRequest(for: $0) }
-        for (album, _, newName, shouldMove) in renamePairs {
-          if let req = PHAssetCollectionChangeRequest(for: album) {
+        for (album, fromName, newName, shouldMove) in renamePairs {
+          if fromName != newName, let req = PHAssetCollectionChangeRequest(for: album) {
             req.title = newName
           }
           if shouldMove {

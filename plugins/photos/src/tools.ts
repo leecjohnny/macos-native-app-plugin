@@ -145,9 +145,11 @@ function tool<S extends Schema>(
   const annotations =
     name === "export_media"
       ? exportTransfer(description)
-      : name === "organize_media" || name === "set_media"
-        ? mutating(description)
-        : readOnly(description);
+      : name === "organize_media"
+        ? { ...mutating(description), idempotentHint: false }
+        : name === "set_media"
+          ? mutating(description)
+          : readOnly(description);
   return {
     name,
     title: description,
