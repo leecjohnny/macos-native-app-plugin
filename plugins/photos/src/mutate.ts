@@ -209,12 +209,31 @@ export async function deleteMedia(
   try {
     await writeFile(specPath, JSON.stringify({ ids: [...ids] }), "utf8");
     const raw = await runHelper(["delete", "--spec", specPath]);
+    if (typeof raw.ok !== "boolean") {
+      throw Error("Malformed photos-helper delete response: missing ok flag");
+    }
+    if (!raw.ok) {
+      return {
+        ok: false,
+        deleted: [],
+        error:
+          typeof raw.error === "string"
+            ? raw.error
+            : "Photos delete helper failed",
+      };
+    }
+    if (
+      !Array.isArray(raw.deleted) ||
+      !raw.deleted.every((id) => typeof id === "string")
+    ) {
+      throw Error(
+        "Malformed photos-helper delete response: invalid deleted list",
+      );
+    }
     return {
-      ok: Boolean(raw.ok),
-      deleted: Array.isArray(raw.deleted)
-        ? (raw.deleted as string[]).filter((id) => typeof id === "string")
-        : [],
-      error: typeof raw.error === "string" ? raw.error : null,
+      ok: true,
+      deleted: raw.deleted as string[],
+      error: null,
     };
   } finally {
     await rm(dir, { recursive: true, force: true });

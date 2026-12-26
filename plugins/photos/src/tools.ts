@@ -43,6 +43,18 @@ const SYSTEM_PHOTOS_ROOT = join(
   "Pictures",
   "Photos Library.photoslibrary",
 );
+function assertSystemPhotosLibrary(
+  toolName: string,
+  root: string,
+  usesNativeRunner: boolean,
+  targetLabel: string,
+): void {
+  if (usesNativeRunner && resolve(root) !== resolve(SYSTEM_PHOTOS_ROOT)) {
+    throw Error(
+      `${toolName} targets the active ${targetLabel} (${SYSTEM_PHOTOS_ROOT}), not MACOS_PHOTOS_ROOT=${root}`,
+    );
+  }
+}
 export const defaultRoot = (
   env: Record<string, string | undefined> = process.env,
 ) => env.MACOS_PHOTOS_ROOT || SYSTEM_PHOTOS_ROOT;
@@ -387,14 +399,12 @@ export const TOOLS = [
     "spec_json",
     obj({ spec_json: str({ minLength: 2 }) }),
     async (i, c) => {
-      if (
-        c.helperRunner === helper &&
-        resolve(c.root) !== resolve(SYSTEM_PHOTOS_ROOT)
-      ) {
-        throw Error(
-          `organize_media targets the active system Photos library (${SYSTEM_PHOTOS_ROOT}), not MACOS_PHOTOS_ROOT=${c.root}`,
-        );
-      }
+      assertSystemPhotosLibrary(
+        "organize_media",
+        c.root,
+        c.helperRunner === helper,
+        "system Photos library",
+      );
       const spec = parseOrganizeBatchSpecJson(i.spec_json);
       return organizeMedia(spec, c.helperRunner);
     },
@@ -405,14 +415,12 @@ export const TOOLS = [
     "items_json",
     obj({ items_json: str({ minLength: 2 }) }),
     async (i, c) => {
-      if (
-        c.osaRunner === osascriptRunner &&
-        resolve(c.root) !== resolve(SYSTEM_PHOTOS_ROOT)
-      ) {
-        throw Error(
-          `set_media targets the active Photos.app library (${SYSTEM_PHOTOS_ROOT}), not MACOS_PHOTOS_ROOT=${c.root}`,
-        );
-      }
+      assertSystemPhotosLibrary(
+        "set_media",
+        c.root,
+        c.osaRunner === osascriptRunner,
+        "Photos.app library",
+      );
       const items = parseMetadataBatchItemsJson(i.items_json);
       return setMediaMetadata(items, c.osaRunner);
     },
@@ -423,14 +431,12 @@ export const TOOLS = [
     "ids",
     obj({ ids }),
     async (i, c) => {
-      if (
-        c.helperRunner === helper &&
-        resolve(c.root) !== resolve(SYSTEM_PHOTOS_ROOT)
-      ) {
-        throw Error(
-          `delete_media targets the active system Photos library (${SYSTEM_PHOTOS_ROOT}), not MACOS_PHOTOS_ROOT=${c.root}`,
-        );
-      }
+      assertSystemPhotosLibrary(
+        "delete_media",
+        c.root,
+        c.helperRunner === helper,
+        "system Photos library",
+      );
       return deleteMedia(i.ids, c.helperRunner);
     },
   ),

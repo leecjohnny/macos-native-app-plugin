@@ -248,4 +248,23 @@ describe("photos batch tools", () => {
       ctx.store.close();
     }
   });
+
+  test("delete_media rejects malformed photos-helper responses", async () => {
+    const root = createFixtureLibrary();
+    const ctx = await createContext(root, undefined, async () => ({
+      ok: true,
+      deleted: [123],
+    }));
+    try {
+      const res = await callTool(
+        "delete_media",
+        { ids: ["A111-MANAGED/L0/001"] },
+        ctx,
+      );
+      expect(res.isError).toBe(true);
+      expect(res.text).toContain("Malformed photos-helper delete response");
+    } finally {
+      ctx.store.close();
+    }
+  });
 });
