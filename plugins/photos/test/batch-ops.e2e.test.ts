@@ -124,6 +124,13 @@ describe("photos batch tools", () => {
             >,
           );
         }
+        if (args[0] === "delete") {
+          return {
+            ok: true,
+            deleted: ["A111-MANAGED/L0/001"],
+            error: null,
+          };
+        }
         return {
           ok: true,
           imported: [
@@ -195,6 +202,15 @@ describe("photos batch tools", () => {
       expect(badMeta.isError).toBe(true);
       const badOrg = await callTool("organize_media", { spec_json: "{}" }, ctx);
       expect(badOrg.isError).toBe(true);
+
+      const delRes = await callTool(
+        "delete_media",
+        { ids: ["A111-MANAGED/L0/001"] },
+        ctx,
+      );
+      expect(delRes.isError).toBe(false);
+      expect(delRes.structured?.deleted).toEqual(["A111-MANAGED/L0/001"]);
+      expect(capturedHelperSpecs[1]?.ids).toEqual(["A111-MANAGED/L0/001"]);
     } finally {
       ctx.store.close();
     }
@@ -220,6 +236,14 @@ describe("photos batch tools", () => {
       const metaRes = await callTool("set_media", { items_json: "[]" }, ctx);
       expect(metaRes.isError).toBe(true);
       expect(metaRes.text).toContain("active Photos.app library");
+
+      const delRes = await callTool(
+        "delete_media",
+        { ids: ["A111-MANAGED/L0/001"] },
+        ctx,
+      );
+      expect(delRes.isError).toBe(true);
+      expect(delRes.text).toContain("active system Photos library");
     } finally {
       ctx.store.close();
     }

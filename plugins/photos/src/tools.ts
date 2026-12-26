@@ -28,6 +28,7 @@ import { compile, parse, searchRunner, type Runner } from "./query.ts";
 import { helper, exportMedia, type HelperRunner } from "./export.ts";
 import { lookupMedia } from "./identity.ts";
 import {
+  deleteMedia,
   organizeMedia,
   osascriptRunner,
   parseMetadataBatchItemsJson,
@@ -134,6 +135,11 @@ const outputs: Record<string, Schema> = {
     updated: int(),
     skipped: int(),
   }),
+  delete_media: obj({
+    ok: bool(),
+    deleted: arr(str()),
+    error: nullable(str()),
+  }),
 };
 function tool<S extends Schema>(
   name: string,
@@ -145,7 +151,7 @@ function tool<S extends Schema>(
   const annotations =
     name === "export_media"
       ? exportTransfer(description)
-      : name === "organize_media"
+      : name === "organize_media" || name === "delete_media"
         ? { ...mutating(description), idempotentHint: false }
         : name === "set_media"
           ? mutating(description)
@@ -411,12 +417,30 @@ export const TOOLS = [
       return setMediaMetadata(items, c.osaRunner);
     },
   ),
+  tool(
+    "delete_media",
+    "Move selected Photos assets to Recently Deleted via PhotoKit",
+    "ids",
+    obj({ ids }),
+    async (i, c) => {
+      if (
+        c.helperRunner === helper &&
+        resolve(c.root) !== resolve(SYSTEM_PHOTOS_ROOT)
+      ) {
+        throw Error(
+          `delete_media targets the active system Photos library (${SYSTEM_PHOTOS_ROOT}), not MACOS_PHOTOS_ROOT=${c.root}`,
+        );
+      }
+      return deleteMedia(i.ids, c.helperRunner);
+    },
+  ),
 ];
 const LIGHTWEIGHT_TOOLS = new Set([
   "export_media",
   "lookup_media",
   "organize_media",
   "set_media",
+  "delete_media",
 ]);
 export type Tool = (typeof TOOLS)[number];
 export const find = (name: string) =>
