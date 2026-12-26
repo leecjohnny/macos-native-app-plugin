@@ -501,6 +501,42 @@ func organize() async throws {
     "error": NSNull(),
   ])
 }
+struct DeleteSpec: Decodable {
+  let ids: [String]
+}
+func deleteAssets() async throws {
+  let specPath = try option("spec")
+  let data = try Data(contentsOf: URL(fileURLWithPath: specPath))
+  let spec = try JSONDecoder().decode(DeleteSpec.self, from: data)
+  let status = PHPhotoLibrary.authorizationStatus(for: .readWrite)
+  guard status == .authorized || status == .limited else {
+    throw Failure("Photos readWrite permission not authorized")
+  }
+  let uniqueIds = Array(Set(spec.ids))
+  if uniqueIds.isEmpty {
+    try emit(["ok": true, "deleted": [], "error": NSNull()])
+    return
+  }
+  let fetched = PHAsset.fetchAssets(withLocalIdentifiers: uniqueIds, options: nil)
+  var assets = [PHAsset]()
+  var foundIds = Set<String>()
+  fetched.enumerateObjects { asset, _, _ in
+    assets.append(asset)
+    foundIds.insert(asset.localIdentifier)
+  }
+  let missingIds = uniqueIds.filter { !foundIds.contains($0) }.sorted()
+  guard missingIds.isEmpty else {
+    throw Failure("Photos assets not found for deletion: " + missingIds.joined(separator: ", "))
+  }
+  try await PHPhotoLibrary.shared().performChanges {
+    PHAssetChangeRequest.deleteAssets(assets as NSArray)
+  }
+  try emit([
+    "ok": true,
+    "deleted": spec.ids.filter { foundIds.contains($0) },
+    "error": NSNull(),
+  ])
+}
 do {
   switch args.first {
   case "status":
@@ -515,6 +551,7 @@ do {
   case "estimate", "export": try await export()
   case "contact-sheet": try sheet()
   case "organize": try await organize()
+  case "delete": try await deleteAssets()
   default: throw Failure("Unknown command")
   }
 } catch {

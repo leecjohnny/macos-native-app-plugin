@@ -81,6 +81,12 @@ export type SetMediaResult = {
   skipped: number;
 };
 
+export type DeleteMediaResult = {
+  ok: boolean;
+  deleted: string[];
+  error: string | null;
+};
+
 export type { OsaRunner };
 export { osascriptRunner };
 
@@ -185,6 +191,49 @@ export async function setMediaMetadata(
       ok: true,
       updated: Number.parseInt(updatedStr ?? "0", 10) || 0,
       skipped: Number.parseInt(skippedStr ?? "0", 10) || 0,
+    };
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+}
+
+export async function deleteMedia(
+  ids: readonly string[],
+  runHelper: HelperRunner,
+): Promise<DeleteMediaResult> {
+  if (ids.length === 0) {
+    return { ok: true, deleted: [], error: null };
+  }
+  const dir = await mkdtemp(join(tmpdir(), "photos-delete-"));
+  const specPath = join(dir, "delete.json");
+  try {
+    await writeFile(specPath, JSON.stringify({ ids: [...ids] }), "utf8");
+    const raw = await runHelper(["delete", "--spec", specPath]);
+    if (typeof raw.ok !== "boolean") {
+      throw Error("Malformed photos-helper delete response: missing ok flag");
+    }
+    if (!raw.ok) {
+      return {
+        ok: false,
+        deleted: [],
+        error:
+          typeof raw.error === "string"
+            ? raw.error
+            : "Photos delete helper failed",
+      };
+    }
+    if (
+      !Array.isArray(raw.deleted) ||
+      !raw.deleted.every((id) => typeof id === "string")
+    ) {
+      throw Error(
+        "Malformed photos-helper delete response: invalid deleted list",
+      );
+    }
+    return {
+      ok: true,
+      deleted: raw.deleted as string[],
+      error: null,
     };
   } finally {
     await rm(dir, { recursive: true, force: true });
